@@ -29,6 +29,8 @@ const GEMINI_SCOPE = 'https://www.googleapis.com/auth/generative-language';
 // 2026-08); 3.6-flash is the current stable Flash tier. NOTE: the GCP abuse-cap
 // quota preference is scoped per model — re-scope it when changing this.
 const GEMINI_MODEL = 'gemini-3.6-flash';
+// The one UA Facebook answers post permalinks with the full page for.
+const FACEBOOK_GOOGLEBOT_UA = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
 export interface Env {
   DB: D1Database;
@@ -6406,6 +6408,9 @@ function extractRecipeDetailsFromHtml(html: string, sourceUrl: string): ParsedRe
       if (prefixStripped) fallbackTitle = prefixStripped;
     }
   }
+  // "Redirecting..." is the <title> of the m.facebook.com JS interstitial that
+  // datacenter IPs get for share/p/ links; it is never a recipe title.
+  if (isFacebook && /^redirecting\.{0,3}$/i.test(fallbackTitle)) fallbackTitle = '';
   if (isFacebook && (!fallbackTitle || /^facebook$/i.test(fallbackTitle))) {
     const ogDesc = extractMetaContent(html, 'property', 'og:description')
       || extractMetaContent(html, 'name', 'twitter:description');
@@ -6911,6 +6916,14 @@ function isFacebookLoginWallUrl(rawUrl: string): boolean {
   }
 }
 
+function isMobileFacebookUrl(rawUrl: string): boolean {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase() === 'm.facebook.com';
+  } catch {
+    return false;
+  }
+}
+
 // Resolve iOS Share Extension short URLs (vm.tiktok.com, tiktok.com/t/..., etc.)
 // to their canonical form and strip tracking params. r.jina.ai and oEmbed both
 // return better results when given the fully-expanded URL.
@@ -6951,16 +6964,20 @@ async function resolveSourceUrl(sourceUrl: string): Promise<string> {
       : 'Mozilla/5.0 (compatible; RecipeBot/1.0)';
 
     const MAX_HOPS = 3;
-    let current = clean.toString();
+    const original = clean.toString();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
-    try {
+
+    // One capped redirect chain. Returns null when it dead-ends on a FB login
+    // wall so the login URL never becomes the cache key / strategy target.
+    const follow = async (ua: string): Promise<string | null> => {
+      let current = original;
       for (let hop = 0; hop < MAX_HOPS; hop++) {
         const response = await fetch(current, {
           method: 'HEAD',
           redirect: 'manual',
           signal: controller.signal,
-          headers: { 'User-Agent': userAgent },
+          headers: { 'User-Agent': ua },
         });
         const location = response.status >= 300 && response.status < 400
           ? response.headers.get('location')
@@ -6971,11 +6988,29 @@ async function resolveSourceUrl(sourceUrl: string): Promise<string> {
         if (next === current) break;
         current = next;
         // A login-wall hop never leads anywhere useful — FB nests
-        // login/?next=login/?next=... forever. Bail out with the ORIGINAL url
-        // so the login URL never becomes the cache key / strategy target.
-        if (isFacebookLoginWallUrl(current)) return clean.toString();
+        // login/?next=login/?next=... forever.
+        if (isFacebookLoginWallUrl(current)) return null;
+        // A post permalink IS the answer: don't HEAD it. story.php login-walls
+        // datacenter IPs on its own, so probing would throw away a good URL.
+        // The caption path canonicalizes it to the /posts/ form FB serves.
+        if (isFacebookPostUrl(current)) return current;
       }
-      return isFacebookLoginWallUrl(current) ? clean.toString() : current;
+      return isFacebookLoginWallUrl(current) ? null : current;
+    };
+
+    try {
+      const resolved = await follow(userAgent);
+      // facebook.com/share/p/ (post) links: with the iPhone UA, FB bounces
+      // datacenter IPs to m.facebook.com, which serves a JS "Redirecting..."
+      // interstitial (no og tags) or the login wall. The Googlebot UA the
+      // page-post caption path already relies on gets a direct 302 to the
+      // canonical story.php URL instead, so retry the chain once with it.
+      const landedOnMobile = resolved !== null && isMobileFacebookUrl(resolved);
+      if (isFacebookShort && (resolved === null || landedOnMobile)) {
+        const retried = await follow(FACEBOOK_GOOGLEBOT_UA);
+        if (retried !== null && !isMobileFacebookUrl(retried)) return retried;
+      }
+      return resolved === null || landedOnMobile ? original : resolved;
     } finally {
       clearTimeout(timeoutId);
     }
@@ -7067,7 +7102,7 @@ async function fetchOembedCaption(
         // per-platform split as DeviceMetadataFetcher.swift (keep in sync).
         headers: {
           'User-Agent': isFacebookPost
-            ? 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'
+            ? FACEBOOK_GOOGLEBOT_UA
             : isFacebook
             ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
             : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',

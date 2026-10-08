@@ -1939,6 +1939,67 @@ describe('Facebook allowlist + resolution', () => {
     expect(typeof resolved).toBe('string');
   });
 
+  it('retries a facebook /share/ resolve with the Googlebot UA when the iPhone UA lands on the m.facebook interstitial', async () => {
+    // Datacenter IPs: with the iPhone UA, FB 302s share/p/ links to m.facebook.com,
+    // which serves a JS "Redirecting..." interstitial (200, no og tags). The same
+    // link with the Googlebot UA 302s straight to the canonical story.php URL.
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const ua = (init.headers as Record<string, string>)['User-Agent'];
+      if (ua.includes('Googlebot')) {
+        if (url.startsWith('https://www.facebook.com/share/p/')) {
+          return { status: 302, headers: new Headers({ location: 'https://www.facebook.com/story.php?story_fbid=698734536435871&id=100088979926928&rdid=X' }) };
+        }
+        // story.php itself is login-walled from datacenter IPs (verified on the
+        // dev worker 2026-10-08). The resolver must stop AT the permalink and
+        // hand it to the caption path, which canonicalizes it to /posts/.
+        return { status: 302, headers: new Headers({ location: `https://www.facebook.com/login/?next=${encodeURIComponent(url)}` }) };
+      }
+      if (url.startsWith('https://www.facebook.com/share/p/')) {
+        return { status: 302, headers: new Headers({ location: 'https://m.facebook.com/share/p/18TjLByY4P/?wtsid=rdr_0dWllyhpC7mQ8cpLS' }) };
+      }
+      return { status: 200, headers: new Headers() };
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const resolved = await resolveSourceUrl('https://www.facebook.com/share/p/18TjLByY4P/?');
+    expect(resolved).toBe('https://www.facebook.com/story.php?story_fbid=698734536435871&id=100088979926928&rdid=X');
+  });
+
+  it('retries with the Googlebot UA when the m.facebook hop bounces to the login wall', async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const ua = (init.headers as Record<string, string>)['User-Agent'];
+      if (ua.includes('Googlebot')) {
+        if (url.startsWith('https://www.facebook.com/share/p/')) {
+          return { status: 302, headers: new Headers({ location: 'https://www.facebook.com/story.php?story_fbid=1&id=2' }) };
+        }
+        return { status: 200, headers: new Headers() };
+      }
+      if (url.startsWith('https://www.facebook.com/share/p/')) {
+        return { status: 302, headers: new Headers({ location: 'https://m.facebook.com/share/p/18TjLByY4P/?wtsid=rdr_1' }) };
+      }
+      return { status: 302, headers: new Headers({ location: `https://m.facebook.com/login/?next=${encodeURIComponent(url)}` }) };
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const resolved = await resolveSourceUrl('https://www.facebook.com/share/p/18TjLByY4P/?');
+    expect(resolved).toBe('https://www.facebook.com/story.php?story_fbid=1&id=2');
+  });
+
+  it('keeps the original /share/ url when the Googlebot retry also dead-ends', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.startsWith('https://www.facebook.com/share/p/')) {
+        return { status: 302, headers: new Headers({ location: 'https://m.facebook.com/share/p/18TjLByY4P/?wtsid=rdr_2' }) };
+      }
+      return { status: 200, headers: new Headers() };
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const resolved = await resolveSourceUrl('https://www.facebook.com/share/p/18TjLByY4P/?');
+    expect(resolved).toBe('https://www.facebook.com/share/p/18TjLByY4P/');
+    // Both attempts are hop-capped; the retry must not blow the subrequest budget.
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(6);
+  });
+
   it('keeps the non-facebook short-link UA for tiktok resolution', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ status: 302, headers: new Headers({ location: 'https://www.tiktok.com/@user/video/999' }) })
@@ -2136,6 +2197,16 @@ describe('fetchOembedCaption for Facebook', () => {
 });
 
 describe('extractRecipeDetailsFromHtml Facebook title fallback', () => {
+  it('never surfaces the m.facebook "Redirecting..." interstitial title as a recipe title', () => {
+    // What m.facebook.com serves datacenter IPs for a share/p/ link: a JS
+    // redirect stub with a <title> and nothing else. Storing that title gave a
+    // user a "Redirecting..." card in their library.
+    const html = `<html><head><title>Redirecting...</title>
+      <script>window.location.replace("https://m.facebook.com/login/?next=...")</script>
+    </head><body></body></html>`;
+    const result = extractRecipeDetailsFromHtml(html, 'https://www.facebook.com/share/p/18TjLByY4P/');
+    expect(result?.title ?? '').not.toMatch(/redirecting/i);
+  });
   it('derives a title from og:description when og:title is generic "Facebook"', () => {
     const html = `<html><head>
       <meta property="og:title" content="Facebook" />
