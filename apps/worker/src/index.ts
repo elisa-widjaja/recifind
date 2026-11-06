@@ -8471,6 +8471,7 @@ async function callGemini(env: Env, prompt: string, deps: CallGeminiDeps = {}) {
   );
   if (!response.ok) {
     const errorText = await response.text();
+    await alertGeminiAccountFailure(env, response.status, errorText);
     throw new Error(`Gemini request failed: ${errorText || response.statusText}`);
   }
   const payload = await response.json();
@@ -8479,6 +8480,36 @@ async function callGemini(env: Env, prompt: string, deps: CallGeminiDeps = {}) {
     throw new Error('Gemini returned no text response');
   }
   return text;
+}
+
+// Account-level Gemini failures (depleted prepay credits, revoked/disabled key,
+// quota exhausted) make every import silently save title-only, because the
+// enrichment chain swallows the error. The 2026-11 outage ran ~5 days unnoticed.
+// Email the first ADMIN_EMAILS address, at most once per status per UTC day
+// (KV-deduped). Best-effort: must never throw or mask the original error.
+const GEMINI_ALERT_STATUSES = new Set([401, 402, 403, 429]);
+
+async function alertGeminiAccountFailure(env: Env, status: number, errorText: string): Promise<void> {
+  if (!GEMINI_ALERT_STATUSES.has(status)) return;
+  try {
+    const to = (env.ADMIN_EMAILS ?? '').split(',').map((s) => s.trim()).find(Boolean);
+    if (!to || !env.RESEND_API_KEY) return;
+    const dedupKey = `alert:gemini:${status}:${new Date().toISOString().slice(0, 10)}`;
+    if (await env.AI_PICKS_CACHE?.get(dedupKey)) return;
+    await env.AI_PICKS_CACHE?.put(dedupKey, '1', { expirationTtl: 2 * 24 * 60 * 60 });
+    const safe = errorText.slice(0, 1500).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    await sendEmailNotification(
+      env,
+      to,
+      `[ReciFriend alert] Gemini returning HTTP ${status}: imports saving without ingredients`,
+      `<p>Gemini (${GEMINI_MODEL}) returned <b>HTTP ${status}</b>. Recipe imports are saving title-only until this is fixed.</p>` +
+        `<p>402 usually means prepay credits are depleted: top up in AI Studio (project "Default Gemini Project").</p>` +
+        `<pre style="white-space:pre-wrap">${safe}</pre>` +
+        `<p>You'll get at most one of these per status per day.</p>`
+    );
+  } catch (err) {
+    console.error('[gemini-alert] failed to send', err);
+  }
 }
 
 function extractGeminiText(payload: any): string | null {

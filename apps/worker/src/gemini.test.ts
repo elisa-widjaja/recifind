@@ -185,3 +185,68 @@ describe('callGemini', () => {
     expect(parsedBody.contents[0].parts[1]).toEqual({ text: prompt });
   });
 });
+
+describe('callGemini billing/quota alert', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function makeKv() {
+    const store = new Map<string, string>();
+    return {
+      store,
+      get: vi.fn(async (k: string) => store.get(k) ?? null),
+      put: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+    };
+  }
+
+  function geminiFailing(status: number, body = '{"error":{"message":"Your prepayment credits are depleted."}}') {
+    return vi.fn(async () => ({ ok: false, status, statusText: 'err', text: async () => body })) as unknown as typeof fetch;
+  }
+
+  function envWith(kv: ReturnType<typeof makeKv>) {
+    return {
+      GEMINI_API_KEY: 'k',
+      RESEND_API_KEY: 'resend',
+      ADMIN_EMAILS: 'owner@example.com, other@example.com',
+      AI_PICKS_CACHE: kv,
+    } as unknown as Env;
+  }
+
+  it('emails the first admin once per day per status on 402, and still throws', async () => {
+    const resend = vi.fn(async () => ({ ok: true, status: 200, text: async () => '{}' }));
+    vi.stubGlobal('fetch', resend);
+    const kv = makeKv();
+    const env = envWith(kv);
+
+    await expect(callGemini(env, 'p', { fetchImpl: geminiFailing(402) })).rejects.toThrow(/Gemini request failed/);
+    await expect(callGemini(env, 'p', { fetchImpl: geminiFailing(402) })).rejects.toThrow(/Gemini request failed/);
+
+    expect(resend).toHaveBeenCalledTimes(1);
+    const [url, opts] = resend.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://api.resend.com/emails');
+    const body = JSON.parse(opts.body as string);
+    expect(body.to).toBe('owner@example.com');
+    expect(body.subject).toMatch(/402/);
+    expect(body.html).toMatch(/prepayment credits are depleted/);
+  });
+
+  it('does not alert on transient 500/503 errors', async () => {
+    const resend = vi.fn();
+    vi.stubGlobal('fetch', resend);
+    const env = envWith(makeKv());
+
+    await expect(callGemini(env, 'p', { fetchImpl: geminiFailing(503, 'overloaded') })).rejects.toThrow();
+    expect(resend).not.toHaveBeenCalled();
+  });
+
+  it('never masks the Gemini error when the alert itself fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('resend down'); }));
+    const kv = makeKv();
+    kv.get.mockRejectedValue(new Error('kv down'));
+    const env = envWith(kv);
+
+    await expect(callGemini(env, 'p', { fetchImpl: geminiFailing(429) })).rejects.toThrow(/Gemini request failed/);
+  });
+});
