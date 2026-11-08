@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { judgeTitleIsFood, fetchRawRecipeText, fetchOembedCaption, fetchRecipeHtml, captionExtract, youtubeVideo, textInference, structuredHtml, runEnrichmentChain, enrichAfterSave, handleEnrichRecipe, isAllowedSourceHost, isFacebookLinkShim, resolveSourceUrl, extractRecipeDetailsFromHtml, stripFacebookEngagementPrefix, geminiExtractFromCaption, facebookImageVision, extractFacebookPostMessage, callGemini } from './index';
+import { handleParseRecipe, judgeTitleIsFood, fetchRawRecipeText, fetchOembedCaption, fetchRecipeHtml, captionExtract, youtubeVideo, textInference, structuredHtml, runEnrichmentChain, enrichAfterSave, handleEnrichRecipe, isAllowedSourceHost, isFacebookLinkShim, resolveSourceUrl, extractRecipeDetailsFromHtml, stripFacebookEngagementPrefix, geminiExtractFromCaption, facebookImageVision, extractFacebookPostMessage, callGemini } from './index';
 import type { Env } from './index';
 
 describe('fetchRawRecipeText', () => {
@@ -2378,5 +2378,59 @@ describe('runEnrichmentChain captionProvided errors', () => {
     expect(strategies.captionProvided).toHaveBeenCalledTimes(1);
     expect(winningStrategy).toBe('caption-extract');
     expect(result.ingredients).toEqual(['a']);
+  });
+});
+
+describe('Instagram placeholder page (og:title "Instagram" + logo og:image)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const PLACEHOLDER_HTML = '<html><head><meta property="og:title" content="Instagram"/>' +
+    '<meta property="og:image" content="https://static.cdninstagram.com/rsrc.php/v4/yD/r/R0fBIMurK8v.png"/></head></html>';
+  const REAL_HTML = '<html><head><meta property="og:title" content="Sivan on Instagram: Greek lemon chicken"/>' +
+    '<meta property="og:description" content="Greek lemon chicken and potatoes"/>' +
+    '<meta property="og:image" content="https://scontent.cdninstagram.com/v/real.jpg"/></head></html>';
+
+  it('fetchRecipeHtml retries past the placeholder page to the real one', async () => {
+    let n = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => (n++ === 0 ? PLACEHOLDER_HTML : REAL_HTML) })) as unknown as typeof fetch);
+    const html = await fetchRecipeHtml('https://www.instagram.com/reel/abc/');
+    expect(html).toBe(REAL_HTML);
+  });
+
+  it('/recipes/parse never returns or caches the logo when IG only serves the placeholder', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => PLACEHOLDER_HTML })) as unknown as typeof fetch);
+    const put = vi.fn(async () => {});
+    const env = { AI_PICKS_CACHE: { get: async () => null, put } } as unknown as Env;
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) } as unknown as ExecutionContext;
+    const req = new Request('https://worker/recipes/parse', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceUrl: 'https://www.instagram.com/reel/abc/' }),
+    });
+    const res = await handleParseRecipe(req, env, ctx);
+    await Promise.all(waits);
+    const body = await res.json() as any;
+    expect(body.parsed?.imageUrl || null).toBeNull();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('/recipes/parse ignores a cache entry poisoned with the placeholder and refetches', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => REAL_HTML })) as unknown as typeof fetch);
+    const poisoned = { title: 'Instagram', imageUrl: 'https://static.cdninstagram.com/rsrc.php/v4/yD/r/R0fBIMurK8v.png' };
+    const put = vi.fn(async () => {});
+    const env = { AI_PICKS_CACHE: { get: async () => poisoned, put } } as unknown as Env;
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) } as unknown as ExecutionContext;
+    const req = new Request('https://worker/recipes/parse', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceUrl: 'https://www.instagram.com/reel/abc/' }),
+    });
+    const body = await (await handleParseRecipe(req, env, ctx)).json() as any;
+    await Promise.all(waits);
+    expect(body.parsed.imageUrl).toBe('https://scontent.cdninstagram.com/v/real.jpg');
+    expect(put).toHaveBeenCalledTimes(1);
   });
 });

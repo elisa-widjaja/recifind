@@ -744,3 +744,20 @@ describe('handleCreateRecipe picked-for-you invalidation', () => {
     expect(kvDelete).not.toHaveBeenCalled();
   });
 });
+
+describe('normalizeRecipePayload placeholder image', () => {
+  test('drops the Instagram logo asset as an imageUrl', () => {
+    const { recipe } = normalizeRecipePayload({
+      title: 'Instagram', sourceUrl: 'https://www.instagram.com/reel/abc/',
+      imageUrl: 'https://static.cdninstagram.com/rsrc.php/v4/yD/r/R0fBIMurK8v.png',
+    } as any, 'user-1');
+    expect(recipe.imageUrl).toBe('');
+  });
+  test('keeps real thumbnails', () => {
+    const { recipe } = normalizeRecipePayload({
+      title: 'x', sourceUrl: 'https://www.instagram.com/reel/abc/',
+      imageUrl: 'https://scontent.cdninstagram.com/v/real.jpg',
+    } as any, 'user-1');
+    expect(recipe.imageUrl).toBe('https://scontent.cdninstagram.com/v/real.jpg');
+  });
+});

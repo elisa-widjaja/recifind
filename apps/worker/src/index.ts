@@ -6,7 +6,7 @@ import { handleRegisterDevice, handleUnregisterDevice } from './routes/devices';
 import { sendPushToUser } from './push/apns';
 // === [/S05] ===
 import { ensureEstimatedDuration } from './estimateDuration';
-import { isGenericFacebookTitle, looksLikeBrokenTitle } from './brokenDigest';
+import { isGenericFacebookTitle, isGenericInstagramTitle, isPlaceholderSocialImage, looksLikeBrokenTitle } from './brokenDigest';
 import {
   isCleanDiscoveryTitle,
   isCleanDiscoveryRow,
@@ -3288,7 +3288,7 @@ async function handleGetOgImage(request: Request) {
   return json({ imageUrl: imageUrl || '' });
 }
 
-async function handleParseRecipe(request: Request, env: Env, ctx: ExecutionContext) {
+export async function handleParseRecipe(request: Request, env: Env, ctx: ExecutionContext) {
   const body = await readJsonBody(request);
   const rawSourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
 
@@ -3347,8 +3347,10 @@ async function handleParseRecipe(request: Request, env: Env, ctx: ExecutionConte
   const canonicalUrl = parsedUrl.toString();
   const parseCacheKey = `parse:${canonicalUrl}`;
   try {
-    const cached = await env.AI_PICKS_CACHE.get(parseCacheKey, { type: 'json' });
-    if (cached) {
+    const cached = await env.AI_PICKS_CACHE.get(parseCacheKey, { type: 'json' }) as { title?: string; imageUrl?: string } | null;
+    // Skip entries poisoned by IG's placeholder page before the guard below
+    // existed (title "Instagram" / logo image); a live refetch overwrites them.
+    if (cached && !isPlaceholderSocialImage(cached.imageUrl) && !isGenericInstagramTitle(cached.title)) {
       return json({ parsed: cached });
     }
   } catch {
@@ -3413,6 +3415,15 @@ async function handleParseRecipe(request: Request, env: Env, ctx: ExecutionConte
   const parsed = extractRecipeDetailsFromHtml(html, parsedUrl.toString());
   if (!parsed) {
     return json({ parsed: null });
+  }
+
+  // Instagram placeholder page survived every retry: never hand the logo to a
+  // client (it would be re-hosted as the thumbnail) and never cache the junk
+  // for 7 days. enrichAfterSave heals the generic title from the extraction.
+  const placeholderImage = isPlaceholderSocialImage(parsed.imageUrl);
+  if (placeholderImage) parsed.imageUrl = '';
+  if (placeholderImage || isGenericInstagramTitle(parsed.title)) {
+    return json({ parsed });
   }
 
   // Cache for 7 days. Captions don't change per-URL.
@@ -4944,7 +4955,10 @@ export function normalizeRecipePayload(
   }
 
   if ('imageUrl' in payload || !existing) {
-    recipe.imageUrl = typeof payload.imageUrl === 'string' ? payload.imageUrl.trim() : '';
+    const incomingImage = typeof payload.imageUrl === 'string' ? payload.imageUrl.trim() : '';
+    // Drop platform logo assets (IG placeholder page) so they never get
+    // re-hosted as the recipe thumbnail, whichever client sent them.
+    recipe.imageUrl = isPlaceholderSocialImage(incomingImage) ? '' : incomingImage;
   }
 
   if ('mealTypes' in payload || !existing) {
@@ -6028,7 +6042,12 @@ async function fetchRecipeHtml(
     // og: tags. If we got HTML but it lacks any og:title / og:description /
     // og:image, treat it as a miss worth retrying.
     if (!/instagram\.com/i.test(sourceUrl)) return false;
-    return !/<meta\s+property=["']og:(title|description|image)["']/i.test(html);
+    if (!/<meta\s+property=["']og:(title|description|image)["']/i.test(html)) return true;
+    // Placeholder variant: og: tags present but they're IG's own (og:title
+    // "Instagram", og:image = the logo asset). Retry like the stripped wall.
+    const ogImage = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
+    const ogTitle = html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']*)["']/i)?.[1];
+    return isPlaceholderSocialImage(ogImage) || isGenericInstagramTitle(ogTitle);
   };
 
   // Intentionally no cf:cacheTtl — Cloudflare's edge cache was poisoning
@@ -8295,7 +8314,7 @@ async function fetchOgImage(sourceUrl: string | undefined): Promise<string | nul
       }
     }
 
-    if (!imageUrl) {
+    if (!imageUrl || isPlaceholderSocialImage(imageUrl)) {
       return null;
     }
 

@@ -48,7 +48,23 @@ export function isGenericFacebookTitle(title: string | null | undefined): boolea
 // Clean, deliberately-set titles (single line, <= 80 chars) are left alone.
 export function looksLikeBrokenTitle(title: string | null | undefined): boolean {
   const t = String(title ?? '');
-  return isGenericFacebookTitle(t) || /\n/.test(t) || t.trim().length > 80;
+  return isGenericFacebookTitle(t) || isGenericInstagramTitle(t) || /\n/.test(t) || t.trim().length > 80;
+}
+
+// Instagram's logged-out / rate-limited placeholder page carries og:title
+// "Instagram" (or "<Name> on Instagram" with no caption). Real titles that
+// merely mention Instagram ("Instagram-famous Feta Pasta") are NOT matched.
+export function isGenericInstagramTitle(title: string | null | undefined): boolean {
+  const t = String(title ?? '').trim().replace(/[‎‏]/g, '');
+  if (!t) return false;
+  if (t.toLowerCase() === 'instagram') return true;
+  return /^[^\n]{1,60} on instagram:?$/i.test(t);
+}
+
+// Platform logo assets served on placeholder pages instead of a post thumbnail
+// (e.g. IG's static.cdninstagram.com/rsrc.php/.../R0fBIMurK8v.png).
+export function isPlaceholderSocialImage(url: string | null | undefined): boolean {
+  return /^https?:\/\/static\.cdninstagram\.com\/rsrc\.php\//i.test(String(url ?? '').trim());
 }
 
 function isFacebookSource(sourceUrl: string | null | undefined): boolean {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isGenericFacebookTitle, looksLikeBrokenTitle, selectBrokenRecipes, buildBrokenDigestEmail, type DigestRow } from './brokenDigest';
+import { isGenericFacebookTitle, isGenericInstagramTitle, isPlaceholderSocialImage, looksLikeBrokenTitle, selectBrokenRecipes, buildBrokenDigestEmail, type DigestRow } from './brokenDigest';
 
 describe('looksLikeBrokenTitle', () => {
   it('is true for generic FB placeholders, multi-line, and very long titles', () => {
@@ -84,5 +84,26 @@ describe('buildBrokenDigestEmail', () => {
       { id: '1', title: 'X', ownerEmail: 'a@b.com', sourceUrl: 'u', reasons: ['no-image'] },
     ]);
     expect(subject).toContain('1 broken Facebook import ');
+  });
+});
+
+describe('Instagram placeholder page detection', () => {
+  it('treats IG generic page titles as broken', () => {
+    for (const t of ['Instagram', ' instagram ', 'Everett on Instagram', 'CHADOY LEON on Instagram']) {
+      expect(isGenericInstagramTitle(t)).toBe(true);
+      expect(looksLikeBrokenTitle(t)).toBe(true);
+    }
+  });
+  it('leaves real titles that merely mention Instagram alone', () => {
+    for (const t of ['Instagram-famous Feta Pasta', 'The viral pasta from Instagram', 'Honey Miso Chicken']) {
+      expect(isGenericInstagramTitle(t)).toBe(false);
+      expect(looksLikeBrokenTitle(t)).toBe(false);
+    }
+  });
+  it('flags the Instagram logo asset as a placeholder image, not real thumbnails', () => {
+    expect(isPlaceholderSocialImage('https://static.cdninstagram.com/rsrc.php/v4/yD/r/R0fBIMurK8v.png')).toBe(true);
+    expect(isPlaceholderSocialImage('https://scontent-sjc3-1.cdninstagram.com/v/t51.82787-15/864527248_n.jpg?s=1')).toBe(false);
+    expect(isPlaceholderSocialImage('')).toBe(false);
+    expect(isPlaceholderSocialImage(null)).toBe(false);
   });
 });
