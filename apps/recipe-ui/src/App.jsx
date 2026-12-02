@@ -3282,7 +3282,16 @@ function App() {
     if (tokens.length === 0) return friendRecipes;
     return friendRecipes
       .map((recipe) => {
-        const haystack = `${recipe.title} ${(recipe.ingredients || []).join(' ')} ${(recipe.steps || []).join(' ')}`.toLowerCase();
+        const haystack = [
+          recipe.title,
+          ...(recipe.mealTypes || []),
+          ...(recipe.cuisines || []),
+          ...(recipe.customTags || []),
+          recipe.creator || '',
+          recipe.isFavorite ? 'favorites' : '',
+          ...(recipe.ingredients || []),
+          ...(recipe.steps || []),
+        ].join(' ').toLowerCase();
         const score = tokens.reduce((sum, t) => (haystack.includes(t) ? sum + t.length : sum), 0);
         return score > 0 ? { recipe, score } : null;
       })
@@ -8214,11 +8223,29 @@ function App() {
                 {/* Search icon on the left, only when the list is long enough to
                     be worth searching (>20). The count caption is intentionally
                     omitted here — it's redundant with the Recipes tab count. */}
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, pt: '14px', mb: 1.5 }}>
+                {/* While search is closed, the whole row is the tap target for
+                    opening it (the icon alone is a small target on mobile). */}
+                <Box
+                  onClick={
+                    friendRecipes.length > 20 && !friendRecipeSearchOpen
+                      ? () => setFriendRecipeSearchOpen(true)
+                      : undefined
+                  }
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 1,
+                    pt: '14px',
+                    mb: 1.5,
+                    cursor: friendRecipes.length > 20 && !friendRecipeSearchOpen ? 'pointer' : 'default',
+                  }}
+                >
                   {friendRecipes.length > 20 && (
                     <IconButton
                       size="small"
-                      onClick={() => {
+                      aria-label={friendRecipeSearchOpen ? 'Close recipe search' : 'Search recipes'}
+                      onClick={(e) => {
+                        e.stopPropagation();
                         setFriendRecipeSearchOpen((prev) => !prev);
                         if (friendRecipeSearchOpen) setFriendRecipeSearchQuery('');
                       }}

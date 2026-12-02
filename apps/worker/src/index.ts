@@ -4689,7 +4689,7 @@ async function handleGetFriendRecipes(request: Request, env: Env, user: Authenti
   }
 
   const friendMeta = await getCollectionMeta(env, friendId);
-  const etag = makeEtag(`friend-recipes-${friendId}-${friendMeta?.version ?? 0}`);
+  const etag = makeEtag(`friend-recipes-v2-${friendId}-${friendMeta?.version ?? 0}`);
   const notModified = checkConditional(request, etag);
   if (notModified) return notModified;
 
@@ -4708,6 +4708,9 @@ async function handleGetFriendRecipes(request: Request, env: Env, user: Authenti
       imagePath: r.imagePath || null,
       mealTypes: r.mealTypes || [],
       cuisines: r.cuisines || [],
+      customTags: r.customTags || [],
+      isFavorite: Boolean((row as Record<string, unknown>).is_favorite),
+      creator: r.creator || null,
       ingredients: r.ingredients || [],
       steps: r.steps || [],
       durationMinutes: r.durationMinutes || null,
@@ -4729,7 +4732,7 @@ async function handleGetUserSharedRecipes(request: Request, env: Env, user: Auth
   }
 
   const targetMeta = await getCollectionMeta(env, targetId);
-  const etag = makeEtag(`user-shared-recipes-${targetId}-${targetMeta?.version ?? 0}`);
+  const etag = makeEtag(`user-shared-recipes-v2-${targetId}-${targetMeta?.version ?? 0}`);
   const notModified = checkConditional(request, etag);
   if (notModified) return notModified;
 
@@ -4748,6 +4751,9 @@ async function handleGetUserSharedRecipes(request: Request, env: Env, user: Auth
       imagePath: r.imagePath || null,
       mealTypes: r.mealTypes || [],
       cuisines: r.cuisines || [],
+      customTags: r.customTags || [],
+      isFavorite: Boolean((row as Record<string, unknown>).is_favorite),
+      creator: r.creator || null,
       ingredients: r.ingredients || [],
       steps: r.steps || [],
       durationMinutes: r.durationMinutes || null,
