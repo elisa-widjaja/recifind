@@ -211,6 +211,12 @@ function clearRecipesCache() {
 // Pending OTP email — survives iOS WebView reloads when the user backgrounds
 // the app to read the 6-digit code from email. 1-hour TTL.
 const PENDING_OTP_KEY = 'recifriend-pending-otp-v1';
+
+// App Store review demo account. Reviewers can't read this inbox, so this one
+// email signs in with a password (set in Supabase) instead of an emailed code.
+// Every other email keeps the code-only flow.
+const REVIEW_DEMO_EMAIL = 'recifriendapp@gmail.com';
+const isReviewDemoEmail = (email) => (email || '').trim().toLowerCase() === REVIEW_DEMO_EMAIL;
 const PENDING_OTP_TTL_MS = 60 * 60 * 1000;
 
 function readPendingOtpEmail() {
@@ -1886,6 +1892,7 @@ function App() {
     )
   );
   const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authDialogReason, setAuthDialogReason] = useState(null);
   // 'signin' (default) | 'join' — controls whether the dialog title reads
@@ -3459,7 +3466,39 @@ function App() {
 
   const handleSendOtpCode = async (event) => {
     event.preventDefault();
+    if (isReviewDemoEmail(authEmail)) {
+      await handleDemoPasswordSignIn();
+      return;
+    }
     await sendOtpToEmail(authEmail);
+  };
+
+  // App Store review demo account only (see REVIEW_DEMO_EMAIL).
+  const handleDemoPasswordSignIn = async () => {
+    if (!supabase) {
+      setAuthError('Authentication is not configured.');
+      return;
+    }
+    if (!authPassword) {
+      setAuthError('Please enter your password.');
+      return;
+    }
+    setIsAuthLoading(true);
+    setAuthError('');
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: authEmail.trim(),
+        password: authPassword,
+      });
+      if (error) throw error;
+      // onAuthStateChange will close the dialog + clear UI
+      setAuthEmail('');
+      setAuthPassword('');
+    } catch (error) {
+      setAuthError(error.message || 'Failed to sign in.');
+    } finally {
+      setIsAuthLoading(false);
+    }
   };
 
   const handleResendOtpCode = async () => {
@@ -3706,6 +3745,7 @@ function App() {
 
   const openAuthDialog = (opts = {}) => {
     setAuthEmail('');
+    setAuthPassword('');
     setAuthError('');
     setAuthDialogReason(opts.reason ?? null);
     setAuthDialogMode(opts.mode === 'join' ? 'join' : 'signin');
@@ -3715,6 +3755,7 @@ function App() {
   const closeAuthDialog = () => {
     setIsAuthDialogOpen(false);
     setAuthEmail('');
+    setAuthPassword('');
     setAuthError('');
     setAuthDialogReason(null);
     setAuthDialogMode('signin');
@@ -9153,6 +9194,21 @@ function App() {
                   fullWidth
                   placeholder="you@example.com"
                 />
+                {isReviewDemoEmail(authEmail) && (
+                  <TextField
+                    label="Password"
+                    type="password"
+                    size="small"
+                    value={authPassword}
+                    onChange={(e) => {
+                      setAuthPassword(e.target.value);
+                      setAuthError('');
+                    }}
+                    autoComplete="current-password"
+                    required
+                    fullWidth
+                  />
+                )}
                 <Button
                   type="submit"
                   variant="text"
@@ -9168,7 +9224,7 @@ function App() {
                     '&:hover': { background: 'none' },
                   })}
                 >
-                  Send code
+                  {isReviewDemoEmail(authEmail) ? 'Sign in' : 'Send code'}
                 </Button>
               </Stack>
             </Box>
