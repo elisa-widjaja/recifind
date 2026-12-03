@@ -82,3 +82,19 @@ describe('handleOembedAuthor creator persistence', () => {
     expect(await res.json()).toEqual({ author: 'Kalejunkie' });
   });
 });
+
+describe('handleOembedAuthor TikTok page fallback', () => {
+  it('reads the creator from the video page when oEmbed has no author_name', async () => {
+    const { db, calls } = mockDb(null);
+    const page = '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">' +
+      JSON.stringify({ __DEFAULT_SCOPE__: { 'webapp.video-detail': { itemInfo: { itemStruct: {
+        desc: 'caption', video: {}, author: { nickname: 'Kalejunkie', uniqueId: 'kalejunkie' },
+      } } } } }) + '</script>';
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => String(input).includes('/oembed')
+      ? new Response(JSON.stringify({ type: 'video', html: '<iframe></iframe>' }), { status: 200 })
+      : new Response(page, { status: 200 })) as unknown as typeof fetch;
+    const res = await handleOembedAuthor(reqUrl(TIKTOK_URL), db, { fetchImpl });
+    expect(await res.json()).toEqual({ author: 'Kalejunkie' });
+    expect(calls.updates[0]).toEqual(['Kalejunkie', TIKTOK_URL]);
+  });
+});

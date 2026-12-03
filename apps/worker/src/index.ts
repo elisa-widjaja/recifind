@@ -6,6 +6,7 @@ import { handleRegisterDevice, handleUnregisterDevice } from './routes/devices';
 import { sendPushToUser } from './push/apns';
 // === [/S05] ===
 import { ensureEstimatedDuration } from './estimateDuration';
+import { extractTikTokItemFromHtml, fetchTikTokItem } from './tiktok';
 import { isGenericFacebookTitle, isGenericInstagramTitle, isPlaceholderSocialImage, looksLikeBrokenTitle } from './brokenDigest';
 import {
   isCleanDiscoveryTitle,
@@ -1941,7 +1942,7 @@ async function resolveOembedAuthor(sourceUrl: string, fetchImpl: typeof fetch): 
     const parsed = new URL(sourceUrl);
     const host = parsed.hostname.toLowerCase();
 
-    // Try TikTok oEmbed (works reliably)
+    // TikTok: oEmbed first, then the video page JSON
     if (host.includes('tiktok.com')) {
       const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(sourceUrl)}`;
       const res = await fetchImpl(oembedUrl, {
@@ -1953,6 +1954,10 @@ async function resolveOembedAuthor(sourceUrl: string, fetchImpl: typeof fetch): 
           return payload.author_name;
         }
       }
+      // oEmbed stopped returning author_name in late 2026; the video page's
+      // embedded item JSON still has the creator's display name.
+      const ttItem = await fetchTikTokItem(sourceUrl, fetchImpl);
+      if (ttItem?.author) return ttItem.author;
     }
 
     // For Instagram, try multiple strategies to get the author
@@ -3345,7 +3350,11 @@ export async function handleParseRecipe(request: Request, env: Env, ctx: Executi
   // of /recipes/parse calls for that URL skip the network fetch entirely.
   // Captions are immutable per post so a long TTL is safe.
   const canonicalUrl = parsedUrl.toString();
-  const parseCacheKey = `parse:${canonicalUrl}`;
+  const isTikTokSource = parsedUrl.hostname.includes('tiktok.com');
+  // TikTok gets its own key version: entries written while TikTok's oEmbed
+  // was returning no caption (late 2026) hold an empty generic result and
+  // must not be served for their 7-day TTL.
+  const parseCacheKey = isTikTokSource ? `parse:tt2:${canonicalUrl}` : `parse:${canonicalUrl}`;
   try {
     const cached = await env.AI_PICKS_CACHE.get(parseCacheKey, { type: 'json' }) as { title?: string; imageUrl?: string } | null;
     // Skip entries poisoned by IG's placeholder page before the guard below
@@ -3357,13 +3366,31 @@ export async function handleParseRecipe(request: Request, env: Env, ctx: Executi
     // Cache lookup is best-effort; on any error fall through to live fetch.
   }
 
-  // For TikTok URLs, use oEmbed API to get the title since direct HTML returns generic "TikTok - Make Your Day"
-  if (parsedUrl.hostname.includes('tiktok.com')) {
-    // 4 attempts — TikTok oEmbed currently succeeds ~50% per call from
-    // worker IPs (403 the rest), so 4 retries yields ~94% success. Each
-    // !ok response is ~200ms, success is ~400-700ms; worst case ~1.5s,
-    // well inside the iOS 4s parse budget.
-    const TT_MAX_ATTEMPTS = 4;
+  // TikTok: og tags on the page are generic ("TikTok - Make Your Day"), so the
+  // caption comes from the page's embedded item JSON (fetchTikTokItem), with
+  // oEmbed as a single backup attempt. oEmbed used to be the primary source
+  // but stopped returning title/thumbnail_url in late 2026.
+  if (isTikTokSource) {
+    const ttItem = await fetchTikTokItem(parsedUrl.toString());
+    if (ttItem?.caption) {
+      const title = extractTikTokRecipeTitle(ttItem.caption);
+      const tiktokParsed = {
+        title,
+        ingredients: [],
+        steps: [],
+        mealTypes: inferMealTypesFromTitle(title),
+        cuisines: [],
+        durationMinutes: null,
+        imageUrl: ttItem.coverUrl
+      };
+      ctx?.waitUntil?.(
+        env.AI_PICKS_CACHE.put(parseCacheKey, JSON.stringify(tiktokParsed), { expirationTtl: 7 * 24 * 60 * 60 })
+      );
+      return json({ parsed: tiktokParsed });
+    }
+    // Backup: one oEmbed attempt (was 4 when it was the primary source; it
+    // now returns no caption, so retries would only burn the 4s budget).
+    const TT_MAX_ATTEMPTS = 1;
     for (let attempt = 0; attempt < TT_MAX_ATTEMPTS; attempt++) {
       const isLast = attempt === TT_MAX_ATTEMPTS - 1;
       try {
@@ -3423,6 +3450,12 @@ export async function handleParseRecipe(request: Request, env: Env, ctx: Executi
   const placeholderImage = isPlaceholderSocialImage(parsed.imageUrl);
   if (placeholderImage) parsed.imageUrl = '';
   if (placeholderImage || isGenericInstagramTitle(parsed.title)) {
+    return json({ parsed });
+  }
+
+  // TikTok reaching the generic HTML path means no caption was found — a
+  // transient failure, so don't pin it in the cache for a week.
+  if (isTikTokSource) {
     return json({ parsed });
   }
 
@@ -7147,6 +7180,15 @@ async function fetchOembedCaption(
       }
       const html = await response.text();
 
+      // TikTok pages no longer carry og:description; the full caption is in
+      // the embedded item JSON of the page we already have (no extra fetch).
+      if (isTikTok) {
+        const ttItem = extractTikTokItemFromHtml(html);
+        if (ttItem?.caption) {
+          return `Recipe by TikTok creator:\n\n${ttItem.caption}`;
+        }
+      }
+
       const ogMatch = html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']*)["']/i);
       const twMatch = html.match(/<meta\s+name=["']twitter:description["']\s+content=["']([^"']*)["']/i);
       const raw = (ogMatch?.[1] ?? twMatch?.[1] ?? '').trim();
@@ -8143,6 +8185,8 @@ async function fetchRawRecipeText(
     const parsedUrl = new URL(sourceUrl);
 
     if (parsedUrl.hostname.includes('tiktok.com')) {
+      const ttItem = await fetchTikTokItem(sourceUrl);
+      if (ttItem?.caption) return `Recipe by ${ttItem.author || 'TikTok creator'}:\n\n${ttItem.caption}`;
       const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(sourceUrl)}`;
       const oembedResponse = await fetch(oembedUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; RecipeBot/1.0)', 'Accept': 'application/json' }
@@ -8241,49 +8285,56 @@ async function fetchOgImage(sourceUrl: string | undefined): Promise<string | nul
     // Not a valid URL or Instagram fetch failed, continue with regular og:image fetch
   }
 
-  // Try TikTok oEmbed API for TikTok URLs
+  // TikTok cover: from the video page's embedded item JSON, with oEmbed as a
+  // backup (oEmbed stopped returning thumbnail_url in late 2026).
   try {
     const parsedUrl = new URL(sourceUrl);
     if (parsedUrl.hostname.includes('tiktok.com')) {
-      const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(sourceUrl)}`;
+      let thumbnail = (await fetchTikTokItem(sourceUrl))?.coverUrl || '';
 
-      const oembedResponse = await fetch(oembedUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RecipeBot/1.0)',
-          'Accept': 'application/json'
-        }
-      });
-
-      if (oembedResponse.ok) {
-        const payload = await oembedResponse.json() as { thumbnail_url?: string };
-        const thumbnail = (payload.thumbnail_url || '').trim();
-        if (thumbnail) {
-          try {
-            const imgResponse = await fetch(thumbnail, {
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (compatible; RecipeBot/1.0)',
-                'Referer': 'https://www.tiktok.com/'
-              }
-            });
-            if (imgResponse.ok) {
-              const contentType = imgResponse.headers.get('content-type') || 'image/jpeg';
-              const buffer = await imgResponse.arrayBuffer();
-              const bytes = new Uint8Array(buffer);
-              let binary = '';
-              for (let i = 0; i < bytes.length; i++) {
-                binary += String.fromCharCode(bytes[i]);
-              }
-              const base64 = btoa(binary);
-              return `data:${contentType};base64,${base64}`;
-            }
-          } catch (imgError) {
-            console.warn('Failed to download TikTok thumbnail, returning URL:', imgError);
+      if (!thumbnail) {
+        const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(sourceUrl)}`;
+        const oembedResponse = await fetch(oembedUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; RecipeBot/1.0)',
+            'Accept': 'application/json'
           }
-          // Same rationale as the Instagram branch above: return the raw
-          // oEmbed thumbnail URL to keep enrichment fast; save-time re-host
-          // handles upgrading it to Supabase.
-          return thumbnail;
+        });
+        if (oembedResponse.ok) {
+          const payload = await oembedResponse.json() as { thumbnail_url?: string };
+          thumbnail = (payload.thumbnail_url || '').trim();
         }
+      }
+
+      if (thumbnail) {
+        try {
+          const imgResponse = await fetch(thumbnail, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; RecipeBot/1.0)',
+              'Referer': 'https://www.tiktok.com/'
+            }
+          });
+          if (imgResponse.ok) {
+            const contentType = imgResponse.headers.get('content-type') || 'image/jpeg';
+            const buffer = await imgResponse.arrayBuffer();
+            const bytes = new Uint8Array(buffer);
+            // Chunked conversion: the old per-byte string concat cost tens of
+            // ms of CPU on a 100-200KB cover (free plan budget is 10ms).
+            let binary = '';
+            const CHUNK = 0x8000;
+            for (let i = 0; i < bytes.length; i += CHUNK) {
+              binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]);
+            }
+            const base64 = btoa(binary);
+            return `data:${contentType};base64,${base64}`;
+          }
+        } catch (imgError) {
+          console.warn('Failed to download TikTok thumbnail, returning URL:', imgError);
+        }
+        // Same rationale as the Instagram branch above: return the raw
+        // thumbnail URL to keep enrichment fast; save-time re-host
+        // handles upgrading it to Supabase.
+        return thumbnail;
       }
     }
   } catch (urlError) {

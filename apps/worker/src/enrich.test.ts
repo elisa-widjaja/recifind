@@ -2434,3 +2434,74 @@ describe('Instagram placeholder page (og:title "Instagram" + logo og:image)', ()
     expect(put).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TikTok after the oEmbed caption removal (late 2026)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const CAPTION = 'Full Recipe Day 18/50 | CHICKEN AMAZU DON INGREDIENTS: Rice: 2 bowls - Chicken thigh: 300g';
+  const PAGE = '<html><head><title>TikTok - Make Your Day</title>' +
+    '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">' +
+    JSON.stringify({ __DEFAULT_SCOPE__: { 'webapp.video-detail': { itemInfo: { itemStruct: {
+      desc: CAPTION,
+      video: { cover: 'https://p19-common-sign.tiktokcdn-us.com/cover.jpg' },
+      author: { nickname: 'Aisle to Tokyo', uniqueId: 'aisletotokyo' },
+    } } } } }) +
+    '</script></head></html>';
+  // What TikTok's oEmbed returns now: player only, no title/thumbnail/author.
+  const STRIPPED_OEMBED = { version: '1.0', type: 'video', html: '<iframe></iframe>', embed_product_id: '1' };
+  const VIDEO_URL = 'https://www.tiktok.com/@aisletotokyo/video/7710396878801653014';
+
+  function stubTikTok(page: string) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/oembed')) return new Response(JSON.stringify(STRIPPED_OEMBED), { status: 200 });
+      return new Response(page, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+    return fetchMock;
+  }
+
+  function parseRequest() {
+    return new Request('https://worker/recipes/parse', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceUrl: VIDEO_URL }),
+    });
+  }
+
+  it('/recipes/parse gets title + cover from the page JSON and caches under the tt2 key', async () => {
+    stubTikTok(PAGE);
+    const put = vi.fn(async () => {});
+    const get = vi.fn(async () => null);
+    const env = { AI_PICKS_CACHE: { get, put } } as unknown as Env;
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) } as unknown as ExecutionContext;
+    const body = await (await handleParseRecipe(parseRequest(), env, ctx)).json() as any;
+    await Promise.all(waits);
+    expect(body.parsed.title).toMatch(/amazu/i);
+    expect(body.parsed.imageUrl).toBe('https://p19-common-sign.tiktokcdn-us.com/cover.jpg');
+    expect(String((get.mock.calls[0] as unknown[])[0])).toBe(`parse:tt2:${VIDEO_URL}`);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(String((put.mock.calls[0] as unknown[])[0])).toBe(`parse:tt2:${VIDEO_URL}`);
+  });
+
+  it('/recipes/parse does not cache a TikTok result when no caption is found anywhere', async () => {
+    stubTikTok('<html><head><title>TikTok - Make Your Day</title></head></html>');
+    const put = vi.fn(async () => {});
+    const env = { AI_PICKS_CACHE: { get: async () => null, put }, JINA_API_KEY: 'k' } as unknown as Env;
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) } as unknown as ExecutionContext;
+    await handleParseRecipe(parseRequest(), env, ctx);
+    await Promise.all(waits);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('fetchOembedCaption reads the caption from the page JSON when og:description is gone', async () => {
+    const mockFetch = vi.fn(async () => ({ ok: true, text: async () => PAGE })) as unknown as typeof fetch;
+    const result = await fetchOembedCaption(VIDEO_URL, { fetchImpl: mockFetch });
+    expect(result).toBe(`Recipe by TikTok creator:\n\n${CAPTION}`);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
