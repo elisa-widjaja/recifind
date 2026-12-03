@@ -163,6 +163,10 @@ export default function DiscoverPage({
     return () => { cancelled = true; };
   }, [accessToken]);
 
+  // "Not for me" picks disappear immediately (and stay gone on revisits,
+  // since the ratings map is re-read from the server each load).
+  const visiblePicked = picked.filter(r => pickedRatings[r.id] !== -1);
+
   const ratePick = (recipeId, rating) => {
     if (!accessToken || pickedRatings[recipeId]) return;
     setPickedRatings(prev => ({ ...prev, [recipeId]: rating }));
@@ -289,7 +293,7 @@ export default function DiscoverPage({
           </Box>
         )}
 
-        {accessToken && (pickedLoaded ? picked.length > 0 : savedCount >= 5) && (
+        {accessToken && (pickedLoaded ? visiblePicked.length > 0 : savedCount >= 5) && (
           <Box>
             <SectionLabel>Picked for you</SectionLabel>
             {pickedLoaded ? (
@@ -300,31 +304,29 @@ export default function DiscoverPage({
                   </Typography>
                 )}
                 <Stack spacing={1}>
-                  {picked.map(recipe => {
+                  {visiblePicked.map(recipe => {
                     const rating = pickedRatings[recipe.id] || 0;
                     return (
                       <Box
                         key={recipe.id}
                         data-testid={`picked-card-${recipe.id}`}
                         data-rating={rating}
-                        sx={{ opacity: rating === -1 ? 0.45 : 1, transition: 'opacity 200ms' }}
                       >
                         <RecipeListCard recipe={recipe} onSave={onSaveRecipe} onShare={onShareRecipe} onOpen={onOpenRecipe} />
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, pl: '102px', mt: '-2px', minHeight: 28 }}>
-                          {rating ? (
-                            <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>Thanks</Typography>
-                          ) : (
-                            <>
-                              <Button size="small" variant="text" onClick={() => ratePick(recipe.id, 1)} sx={{ fontSize: 12, minWidth: 0, px: 0.75, py: 0, textTransform: 'none' }}>
-                                Good pick
-                              </Button>
-                              <Typography sx={{ fontSize: 12, color: 'text.disabled' }}>|</Typography>
-                              <Button size="small" variant="text" color="inherit" onClick={() => ratePick(recipe.id, -1)} sx={{ fontSize: 12, minWidth: 0, px: 0.75, py: 0, textTransform: 'none', color: 'text.secondary' }}>
-                                Not for me
-                              </Button>
-                            </>
-                          )}
-                        </Box>
+                        {/* Rated cards drop the row: "Not for me" hides the
+                            whole card (filtered out above), "Good pick" just
+                            removes the buttons. */}
+                        {!rating && (
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: '-2px', minHeight: 28 }}>
+                            <Button size="small" variant="text" onClick={() => ratePick(recipe.id, 1)} sx={{ fontSize: 12, minWidth: 0, pl: 0, pr: 0.75, py: 0, textTransform: 'none' }}>
+                              Good pick
+                            </Button>
+                            <Typography sx={{ fontSize: 12, color: 'text.disabled' }}>|</Typography>
+                            <Button size="small" variant="text" color="inherit" onClick={() => ratePick(recipe.id, -1)} sx={{ fontSize: 12, minWidth: 0, px: 0.75, py: 0, textTransform: 'none', color: 'text.secondary' }}>
+                              Not for me
+                            </Button>
+                          </Box>
+                        )}
                       </Box>
                     );
                   })}

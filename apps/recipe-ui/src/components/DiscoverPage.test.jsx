@@ -201,7 +201,7 @@ describe('DiscoverPage', () => {
     expect(screen.getAllByRole('button', { name: 'Not for me' })).toHaveLength(2);
   });
 
-  it('tapping Not for me posts feedback with auth, locks the row and dims the card', async () => {
+  it('tapping Not for me posts feedback with auth and hides the card', async () => {
     render(<DiscoverPage accessToken="tok" savedCount={8} onOpenRecipe={noop} onSaveRecipe={noop} onShareRecipe={noop} />);
     await waitFor(() => expect(screen.getByText('Gochujang Chicken')).toBeInTheDocument());
     fireEvent.click(screen.getAllByRole('button', { name: 'Not for me' })[0]);
@@ -215,14 +215,13 @@ describe('DiscoverPage', () => {
         }),
       );
     });
-    const card = screen.getByTestId('picked-card-p1');
-    expect(card).toHaveAttribute('data-rating', '-1');
-    expect(card).toHaveTextContent('Thanks');
+    expect(screen.queryByTestId('picked-card-p1')).not.toBeInTheDocument();
+    expect(screen.queryByText('Gochujang Chicken')).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Not for me' })).toHaveLength(1);
     expect(screen.getByTestId('picked-card-p2')).toHaveAttribute('data-rating', '0');
   });
 
-  it('tapping Good pick posts rating 1 and does not dim', async () => {
+  it('tapping Good pick posts rating 1, keeps the card and removes its buttons', async () => {
     render(<DiscoverPage accessToken="tok" savedCount={8} onOpenRecipe={noop} onSaveRecipe={noop} onShareRecipe={noop} />);
     await waitFor(() => expect(screen.getByText('Gochujang Chicken')).toBeInTheDocument());
     fireEvent.click(screen.getAllByRole('button', { name: 'Good pick' })[1]);
@@ -231,6 +230,9 @@ describe('DiscoverPage', () => {
       expect.stringContaining('/recipes/picked-for-you/feedback'),
       expect.objectContaining({ body: JSON.stringify({ recipeId: 'p2', rating: 1, reason: 'Based on your Korean saves' }) }),
     );
+    expect(screen.getByText('Kimchi Fried Rice')).toBeInTheDocument();
+    expect(screen.getByTestId('picked-card-p2')).not.toHaveTextContent('Thanks');
+    expect(screen.getAllByRole('button', { name: 'Good pick' })).toHaveLength(1);
   });
 
   it('renders already-rated picks locked from the ratings map', async () => {
@@ -246,7 +248,32 @@ describe('DiscoverPage', () => {
     render(<DiscoverPage accessToken="tok" savedCount={8} onOpenRecipe={noop} onSaveRecipe={noop} onShareRecipe={noop} />);
     await waitFor(() => expect(screen.getByText('Kimchi Fried Rice')).toBeInTheDocument());
     expect(screen.getByTestId('picked-card-p2')).toHaveAttribute('data-rating', '1');
-    expect(screen.getByTestId('picked-card-p2')).toHaveTextContent('Thanks');
+    expect(screen.getByTestId('picked-card-p2')).not.toHaveTextContent('Thanks');
     expect(screen.getAllByRole('button', { name: 'Good pick' })).toHaveLength(1);
+  });
+
+  const mockPicks = (ratings) => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/recipes/picked-for-you')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({
+          eligible: true, reason: 'r', recipes: [{ id: 'p1', title: 'Gochujang Chicken' }, { id: 'p2', title: 'Kimchi Fried Rice' }], ratings,
+        }) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ recipes: [], picks: [] }) });
+    });
+  };
+
+  it('hides picks the server says were rated Not for me', async () => {
+    mockPicks({ p1: -1 });
+    render(<DiscoverPage accessToken="tok" savedCount={8} onOpenRecipe={noop} onSaveRecipe={noop} onShareRecipe={noop} />);
+    await waitFor(() => expect(screen.getByText('Kimchi Fried Rice')).toBeInTheDocument());
+    expect(screen.queryByText('Gochujang Chicken')).not.toBeInTheDocument();
+  });
+
+  it('hides the whole section once every pick is rated Not for me', async () => {
+    mockPicks({ p1: -1, p2: -1 });
+    render(<DiscoverPage accessToken="tok" savedCount={8} onOpenRecipe={noop} onSaveRecipe={noop} onShareRecipe={noop} />);
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/recipes/picked-for-you'), expect.anything()));
+    await waitFor(() => expect(screen.queryByText(/picked for you/i)).not.toBeInTheDocument());
   });
 });
