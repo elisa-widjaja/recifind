@@ -276,8 +276,8 @@ function RecipeGroupRow({ g, open, onToggle, onHide, onUnhide, onReEnrich, onReH
                           <Button
                             size="small"
                             sx={{ whiteSpace: 'nowrap', minWidth: 'auto' }}
-                            disabled={o.image_status !== 'stale'}
-                            title={o.image_status === 'stale' ? 'Re-host this image onto Supabase' : `Image is ${o.image_status || 'none'} — nothing to re-host`}
+                            disabled={!(o.image_status === 'stale' || (o.image_status === 'none' && !!g.source_url))}
+                            title={o.image_status === 'stale' ? 'Re-host this image onto Supabase' : o.image_status === 'none' && g.source_url ? 'No image yet: fetch one from the source URL' : `Image is ${o.image_status || 'none'}, nothing to re-host`}
                             onClick={() => onReHost(o.id)}
                           >Re-host</Button>
                           <Button size="small" sx={{ whiteSpace: 'nowrap', minWidth: 'auto' }} onClick={() => onReEnrich(o.id)}>Re-enrich</Button>

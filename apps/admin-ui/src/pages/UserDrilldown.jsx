@@ -376,8 +376,8 @@ export default function UserDrilldown({ id }) {
                               <Button
                                 size="small"
                                 sx={{ whiteSpace: 'nowrap', minWidth: 'auto' }}
-                                disabled={r.image_status !== 'stale'}
-                                title={r.image_status === 'stale' ? 'Re-host this image onto Supabase' : `Image is ${r.image_status || 'none'} — nothing to re-host`}
+                                disabled={!(r.image_status === 'stale' || (r.image_status === 'none' && !!r.source_url))}
+                                title={r.image_status === 'stale' ? 'Re-host this image onto Supabase' : r.image_status === 'none' && r.source_url ? 'No image yet: fetch one from the source URL' : `Image is ${r.image_status || 'none'}, nothing to re-host`}
                                 onClick={() => setConfirm({ kind: 'rehost_recipe', recipeId: r.id, title: r.title })}
                               >Re-host</Button>
                               <Button
